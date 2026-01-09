@@ -4,4 +4,4 @@ LEEME.LEO.md
 *.webm
 mask*.jpg
 Server_PC/app/recordings/*.jpg
-Server_PC/app/database/database.sqlite
+Server_PC/app/db/database.sqlite
