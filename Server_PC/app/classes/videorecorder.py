@@ -31,83 +31,97 @@ class VideoRecorder:
         self.url = f"http://{self.cameraConfig['ip_address']}:{self.cameraConfig['port']}"
 
     
-    def _recordTimeLapseWEBM(self,url,timespan):
-        '''This method records a time-lapse video from the camera stream.
-        It uses the OpenCV library to capture the frames and store them in a webm file.
-        The video is stored in the filesystem and a thumbnail is created.
-        Better used from a thread to avoid blocking the main process.
-        
-        Args:
-            url (str): The URL of the camera stream.
-            timespan (int): The duration of the video in seconds.
+    def _recordTimeLapseWEBM(self, url, timespan):
+        """
+        Records a time-lapse from an MJPEG stream using OpenCV.
+        Frames are stored as AVI (MJPG) to ensure compatibility,
+        then transcoded to WebM using FFmpeg to obtain a clean,
+        correctly-timed final video.
+        """
 
-        Returns:
-            None. It will save the video and the thumbnail in the filesystem.
-        '''
+        self.url = url
 
-        #Note about codecs:
-        #vp90 seem to work but accelerates video (misses frames?)
-        #vp80 seems to work ok, even in the PI
-
-        self.url=url
-        #self.tempfilename = f"{self.cameraName}_alert.webm"
-
-        #Init camera
+        # Open camera stream
         cap = cv2.VideoCapture(f"{self.url}{self.cameraConfig['path']}")
-        #Verify cam opening
         if not cap.isOpened():
             print("Error opening camera.")
             return
 
-        #Configure video recording
-        #fourcc = cv2.VideoWriter_fourcc(*'XVID')
-        fourcc = cv2.VideoWriter_fourcc(*'vp80')
-        
-        self.videofilename=f"{self.processName}{self.cameraName}_{datetime.datetime.now().strftime('%Y-%m-%d_%H_%M_%S')}.webm"
-        self.thumbnailname=self.videofilename.replace(".webm",".jpg")
+        width, height = 320, 240
 
-        video_out = cv2.VideoWriter(self.videofilename, fourcc, 12, (320,240))
+        # MJPG for AVI (works in all OpenCV builds)
+        avi_fourcc = cv2.VideoWriter_fourcc(*'MJPG')
 
-        
-        #Graba la secuencia de video durante 10 segundos
-        ini_time = cv2.getTickCount()
+        # Filenames
+        timestamp = datetime.datetime.now().strftime('%Y-%m-%d_%H_%M_%S')
+        avi_file = f"{self.processName}{self.cameraName}_{timestamp}.avi"
+        self.videofilename = avi_file.replace(".avi", ".webm")
+        self.thumbnailname = self.videofilename.replace(".webm", ".jpg")
 
-        #Recording loop
+        # Temporary AVI recording (dummy fps)
+        avi_writer = cv2.VideoWriter(
+            avi_file,
+            avi_fourcc,
+            12.0,
+            (width, height)
+        )
+
+        start_time = time.monotonic()
+        frame_count = 0
+
+        # Recording loop (real-time based)
         while self.recording:
-
-            time.sleep(0.083) #12fps
-            #Read frame
             ret, frame = cap.read()
-
             if not ret:
                 print("Error capturing frame.")
                 break
 
-            #Print datetime on frame
+            # Overlays
             frame = fn.add_datetime(frame)
-            frame = fn.add_text(frame,self.cameraName,10,20)
+            frame = fn.add_text(frame, self.cameraName, 10, 20)
 
-            #Record frame
-            video_out.write(frame)
+            avi_writer.write(frame)
+            frame_count += 1
 
-            #Breaks after 'duration' seconds
-            current_time = cv2.getTickCount()
-            time_passed = (current_time - ini_time) / cv2.getTickFrequency()
-            #print(time_passed) #DEBUG
-            if time_passed > timespan:
-                self.recording = False #Recording finished
+            if time.monotonic() - start_time >= timespan:
+                break
 
-        #Free resources
+        # Release camera + AVI writer
         cap.release()
-        video_out.release()
-        print("Recording finished")
-        
-         #create thumbnail
-        self.createThumbnail(self.videofilename, self.thumbnailname)
-        #Move files to dest folder
-        os.rename(self.videofilename, os.path.join(self.destfolder,self.videofilename)) 
-        os.rename(self.thumbnailname, os.path.join(self.destfolder,self.thumbnailname)) 
+        avi_writer.release()
 
+        # Measure real timing
+        real_duration = time.monotonic() - start_time
+        real_fps = frame_count / real_duration
+
+        print(f"Recording finished:")
+        print(f"  Frames captured : {frame_count}")
+        print(f"  Real duration   : {real_duration:.2f}s")
+        print(f"  Real FPS        : {real_fps:.2f}")
+
+        # -------------------------
+        # AVI → WebM (corrected FPS)
+        # -------------------------
+        # libvpx for VP8 (compatible everywhere)
+        cmd = (
+            f"ffmpeg -y -loglevel error "
+            f"-i {avi_file} "
+            f"-c:v libvpx -b:v 1M -r {real_fps:.3f} "
+            f"{self.videofilename}"
+        )
+        os.system(cmd)
+
+        # Remove temporary AVI
+        os.remove(avi_file)
+
+        # Create thumbnail from final WebM
+        self.createThumbnail(self.videofilename, self.thumbnailname)
+
+        # Move final files
+        os.rename(self.videofilename, os.path.join(self.destfolder, self.videofilename))
+        os.rename(self.thumbnailname, os.path.join(self.destfolder, self.thumbnailname))
+
+        self.recording = False
 
 
 
@@ -121,7 +135,7 @@ class VideoRecorder:
         Returns:
             None. It will start a recorder thread with the provided timespan.'''
         
-        if self.recording:
+        if self.recording==True:
             print("Busy recording")
             return
         print(f"Recording {self.cameraName}, {timespan} seconds")
